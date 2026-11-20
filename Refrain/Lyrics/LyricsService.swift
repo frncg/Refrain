@@ -1,10 +1,13 @@
 import Foundation
 
-/// Fetches lyrics from LRCLIB (https://lrclib.net).
+/// Fetches Apple Music's lyrics (often timed word by word) when they're synced, and otherwise
+/// lyrics from LRCLIB (https://lrclib.net).
 struct LyricsService: Sendable {
     private static let baseURL = URL(string: "https://lrclib.net/api")!
     private static let userAgent = "Refrain/1.0"
     private static let durationTolerance: TimeInterval = 5
+
+    private let appleMusic = AppleMusicLyrics()
 
     private struct Track: Decodable {
         let id: Int
@@ -15,6 +18,17 @@ struct LyricsService: Sendable {
     }
 
     func lyrics(title: String, artist: String, album: String?, duration: TimeInterval) async throws -> Lyrics {
+        // Optional: if the catalogue can't be reached, LRCLIB still answers.
+        let apple = try? await appleMusic.lyrics(title: title, artist: artist, album: album, duration: duration)
+        if let apple, case .synced = apple { return apple }
+        try Task.checkCancellation()
+
+        let lrclib = try await lrclibLyrics(title: title, artist: artist, album: album, duration: duration)
+        if lrclib == .notFound, let apple { return apple }
+        return lrclib
+    }
+
+    private func lrclibLyrics(title: String, artist: String, album: String?, duration: TimeInterval) async throws -> Lyrics {
         if let track = try await getExact(title: title, artist: artist, album: album, duration: duration) {
             return Self.lyrics(from: track)
         }

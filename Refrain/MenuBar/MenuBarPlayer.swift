@@ -134,6 +134,8 @@ private struct MoreMenu: View {
     let size: CGFloat
     var onPermissionChange: () -> Void
 
+    @AppStorage(BackgroundStyle.key) private var background: BackgroundStyle = .gradientMesh
+
     var body: some View {
         Menu {
             Text(sourceLabel)
@@ -141,6 +143,13 @@ private struct MoreMenu: View {
             if let automation = permissions.automation, let browser = music.sourceName {
                 automationPermission(automation, browser: browser)
             }
+            Divider()
+            Picker("Background", selection: $background) {
+                ForEach(BackgroundStyle.allCases) { style in
+                    Text(style.title).tag(style)
+                }
+            }
+            .pickerStyle(.menu)
             Divider()
             Button("Quit Refrain") {
                 NSApplication.shared.terminate(nil)

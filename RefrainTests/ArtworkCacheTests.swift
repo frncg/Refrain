@@ -15,7 +15,7 @@ struct ArtworkCacheTests {
         #expect(abs(color.blueComponent - red.blueComponent) < 0.02)
     }
 
-    @Test func findsArtworkByTrackThenAlbum() throws {
+    @Test func findsArtworkByTrackThenAlbum() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let data = png(.systemBlue)
@@ -24,9 +24,9 @@ struct ArtworkCacheTests {
         let cache = ArtworkCache(directory: directory)
         cache.store(artwork, data: data, title: "Song One", artist: "Artist", album: "Album")
 
-        #expect(cache.artwork(title: "Song One", artist: "Artist", album: nil)?.digest == artwork.digest)
-        #expect(cache.artwork(title: "Song Two", artist: "Artist", album: "Album")?.digest == artwork.digest)
-        #expect(cache.artwork(title: "Song Two", artist: "Someone Else", album: "Album") == nil)
+        #expect(cache.cached(title: "Song One", artist: "Artist", album: nil)?.digest == artwork.digest)
+        #expect(await cache.artwork(title: "Song Two", artist: "Artist", album: "Album")?.digest == artwork.digest)
+        #expect(await cache.artwork(title: "Song Two", artist: "Someone Else", album: "Album") == nil)
     }
 
     @Test func survivesRelaunch() async throws {
@@ -41,7 +41,7 @@ struct ArtworkCacheTests {
         var found: Artwork?
         for _ in 0..<50 where found == nil {
             try await Task.sleep(for: .milliseconds(20))
-            found = fresh.artwork(title: "Song", artist: "Artist", album: "Album")
+            found = await fresh.artwork(title: "Song", artist: "Artist", album: "Album")
         }
         #expect(found?.digest == artwork.digest)
     }

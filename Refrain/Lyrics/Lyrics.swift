@@ -4,6 +4,21 @@ struct LyricLine: Identifiable, Equatable {
     let id: Int
     let time: TimeInterval
     let text: String
+    /// Word (or syllable) timings, when the source has them. Their texts, joined, make up `text`.
+    var words: [LyricWord]? = nil
+}
+
+struct LyricWord: Equatable {
+    let start: TimeInterval
+    let end: TimeInterval
+    /// Includes any space that follows the word.
+    let text: String
+
+    /// How much of the word has been sung at `time`, from 0 to 1.
+    func progress(at time: TimeInterval) -> Double {
+        guard end > start else { return time >= start ? 1 : 0 }
+        return min(max((time - start) / (end - start), 0), 1)
+    }
 }
 
 enum Lyrics: Equatable {

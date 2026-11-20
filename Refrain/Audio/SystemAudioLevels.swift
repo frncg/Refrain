@@ -10,7 +10,12 @@ final class SystemAudioLevels {
     nonisolated static let bandCount = 5
 
     private(set) var levels = [Float](repeating: 0, count: bandCount)
-    private(set) var pulse: Float = 0
+    /// Not observed: it changes about 94 times a second, and a view observing it re-rendered the
+    /// full-screen background at that rate. The background reads it on each of its own frames.
+    @ObservationIgnored private(set) var pulse: Float = 0
+    /// Share of the way a rising pulse moves toward a new onset per update (about 94 a second), so
+    /// a beat swells in over about 0.1s rather than jumping.
+    private static let pulseAttack: Float = 0.35
 
     @ObservationIgnored private var tap: SystemAudioTap?
     @ObservationIgnored private var clients = 0
@@ -61,7 +66,8 @@ final class SystemAudioLevels {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.levels = output.levels
-                    self.pulse = output.pulse
+                    let rising = output.pulse > self.pulse
+                    self.pulse += (output.pulse - self.pulse) * (rising ? Self.pulseAttack : 1)
                 }
             }
         }

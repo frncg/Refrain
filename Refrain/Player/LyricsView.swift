@@ -69,6 +69,8 @@ struct LyricsColumn: View {
                 scrollIndex: music.scrubTime.map { LRCParser.activeIndex(in: lines, at: $0) } ?? activeIndex,
                 style: style,
                 focus: focus,
+                isPlaying: music.isPlaying,
+                time: { [karaoke] date in music.elapsed(at: date) - karaoke.delay },
                 onSeek: music.seek
             )
         case .plain(let text):
@@ -106,12 +108,17 @@ private struct SyncedLyricsView: View {
     let scrollIndex: Int?
     let style: LyricsStyle
     let focus: CGFloat?
+    let isPlaying: Bool
+    /// The playback time at a date, for word timings.
+    let time: (Date) -> TimeInterval
     var onSeek: (TimeInterval) -> Void
 
     @Environment(\.playerTint) private var tint
     @Environment(\.isLiveResizing) private var isLiveResizing
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveredID: Int?
+    /// While the user scrolls the lyrics themselves, nothing is blurred, so every line can be read.
+    @State private var isUserScrolling = false
     @State private var revealed = false
     @State private var position = ScrollPosition(idType: Int.self)
     /// How far lines are drawn from their place after an automatic scroll, before they spring back.
@@ -125,6 +132,36 @@ private struct SyncedLyricsView: View {
     /// Lines visible above the active one, which start the stagger.
     private static let revealLinesAbove = 3
     private static let revealMaxSteps = 12
+    /// How far below their place an active line's unsung words sit, as a share of the text size.
+    private static let inactiveScale: CGFloat = 0.85
+    /// CSS's `ease`. Timings follow am-lyrics: a line comes into focus quickly (its colour in 0.18s,
+    /// its size in 0.5s) and leaves gently over 0.7s.
+    private static func ease(_ duration: TimeInterval) -> Animation {
+        .timingCurve(0.25, 0.1, 0.25, 1, duration: duration)
+    }
+    fileprivate static let focusInDuration: TimeInterval = 0.18
+    fileprivate static let focusOutDuration: TimeInterval = 1.2
+    private static let focusIn = ease(focusInDuration)
+    private static let growIn = ease(0.5)
+    /// Only the dimming slowed down to 1.2s; the size change kept am-lyrics' 0.7s.
+    private static let shrinkOut = ease(0.7)
+    private static let focusOut = ease(focusOutDuration)
+    /// Blur per line beyond the neighbours of the active line, as a share of the text size.
+    private static let blurStep: CGFloat = 0.03
+    private static let blurMaxSteps = 4
+
+    /// Lines next to the focused one stay sharp; further ones blur a little more per line.
+    private func blurRadius(for id: Int) -> CGFloat {
+        guard id != hoveredID, !isUserScrolling else { return 0 }
+        let distance = abs(id - (scrollIndex ?? 0))
+        return CGFloat(min(max(distance - 1, 0), Self.blurMaxSteps)) * style.lineSize * Self.blurStep
+    }
+
+    /// Room around the lines for the blur and the karaoke swell, spread and glow, which the scroll
+    /// view would clip. The scroll view is widened by as much, so the lines stay where they were.
+    private var bleed: CGFloat {
+        max(CGFloat(Self.blurMaxSteps) * Self.blurStep * 3, KaraokeTextRenderer.overflow) * style.lineSize
+    }
 
     /// Staggers from the top of the visible lines; lines further down share the last delay.
     private func revealDelay(for id: Int) -> Double {
@@ -193,10 +230,29 @@ private struct SyncedLyricsView: View {
             VStack(alignment: .leading, spacing: style.lineSpacing) {
                 ForEach(lines) { line in
                     let isActive = line.id == activeIndex
-                    Text(line.text.isEmpty ? "♪" : line.text)
+                    LyricLineText(
+                        line: line,
+                        isActive: isActive,
+                        // When it becomes active and gives way to the next line, as `LRCParser.activeIndex` decides.
+                        activeFrom: line.time - LRCParser.lead,
+                        activeUntil: lines.indices.contains(line.id + 1) ? lines[line.id + 1].time - LRCParser.lead : nil,
+                        isPlaying: isPlaying,
+                        fontSize: style.lineSize,
+                        time: time
+                    )
                         .font(.system(size: style.lineSize, weight: .bold))
-                        .foregroundStyle(tint.opacity(isActive || line.id == hoveredID ? 1 : 0.3))
-                        .scaleEffect(isActive ? 1 : 0.8, anchor: .leading)
+                        .foregroundStyle(tint)
+                        // Dimmed with `opacity`, not the colour: word-timed lines have
+                        // `.contentTransition(.identity)`, which made a colour change instant.
+                        .opacity(isActive || line.id == hoveredID ? 1 : 0.3)
+                        // Brightness, then size. `LyricLineText` eases its karaoke dimming over the same times.
+                        .animation(isActive ? Self.focusIn : Self.focusOut, value: isActive)
+                        .scaleEffect(isActive ? 1 : Self.inactiveScale, anchor: .leading)
+                        .animation(isActive ? Self.growIn : Self.shrinkOut, value: isActive)
+                        // Clears quickly when the user starts scrolling; settles back slowly.
+                        .animation(isUserScrolling ? .easeOut(duration: 0.25) : Self.focusOut) {
+                            $0.blur(radius: blurRadius(for: line.id))
+                        }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                         .onTapGesture { onSeek(line.time) }
@@ -223,11 +279,16 @@ private struct SyncedLyricsView: View {
             .animation(.interpolatingSpring(.smooth), value: activeIndex)
             .animation(.easeOut(duration: 0.15), value: hoveredID)
             .padding(.vertical, style.edgePadding)
+            .padding(.horizontal, bleed)
             .coordinateSpace(.named(Self.coordinateSpace))
         }
         .scrollPosition($position)
         .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, geometry in
             layout.scroll = geometry
+        }
+        // Not `.animating`, which is the automatic scroll to the active line.
+        .onScrollPhaseChange { _, phase in
+            isUserScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
         }
         .mask {
             LinearGradient(
@@ -241,6 +302,9 @@ private struct SyncedLyricsView: View {
                 endPoint: .bottom
             )
         }
+        // After the mask: a mask outside the negative padding only covers the column's own width, so
+        // it cut off the blur and glow in the bleed it was meant to make room for.
+        .padding(.horizontal, -bleed)
         .onAppear {
             layout.focus = focus
             position.scrollTo(id: scrollIndex ?? 0, anchor: anchor)
@@ -260,6 +324,80 @@ private struct SyncedLyricsView: View {
         }
         .onChange(of: lines) {
             jump(to: scrollIndex ?? 0)
+        }
+    }
+}
+
+/// A line's text. While active, a line with word timings is drawn by `KaraokeTextRenderer`.
+private struct LyricLineText: View {
+    let line: LyricLine
+    let isActive: Bool
+    let activeFrom: TimeInterval
+    let activeUntil: TimeInterval?
+    let isPlaying: Bool
+    let fontSize: CGFloat
+    let time: (Date) -> TimeInterval
+
+    @Environment(\.playerTint) private var tint
+    /// Ticking on while the line eases out, so a word still being sung when the next line takes
+    /// over (it does 0.5s early) finishes filling rather than freezing.
+    @State private var isEasingOut = false
+
+    /// How far the line is into its sung state, eased over the same time as its colour. Worked out
+    /// from playback time, from the moments the line starts and stops being active: as an animated
+    /// value it fell behind the colour, and timed from `onChange` it started a frame late, so either
+    /// way a new line flashed fully lit before its unsung words dimmed.
+    private func activation(at time: TimeInterval) -> Double {
+        guard isPlaying else { return isActive ? 1 : 0 }
+        func eased(_ elapsed: TimeInterval, over duration: TimeInterval) -> Double {
+            let x = min(max(elapsed / duration, 0), 1)
+            return x * x * (3 - 2 * x)
+        }
+        if isActive {
+            return eased(time - activeFrom, over: SyncedLyricsView.focusInDuration)
+        }
+        guard let activeUntil, time >= activeUntil else { return 0 }
+        return 1 - eased(time - activeUntil, over: SyncedLyricsView.focusOutDuration)
+    }
+
+    var body: some View {
+        if let words = line.words {
+            let text = Self.text(of: words)
+            let plan = KaraokePlan(words)
+            // Always present, so the line keeps its identity; it only ticks while it's animating.
+            TimelineView(.animation(paused: !(isPlaying && (isActive || isEasingOut)))) { context in
+                let now = time(context.date)
+                text.textRenderer(KaraokeTextRenderer(
+                    plan: plan,
+                    time: plan.wordTime(now, until: activeUntil),
+                    fontSize: fontSize,
+                    glowColor: tint,
+                    activation: activation(at: now)
+                ))
+                // The text is rebuilt on every update; SwiftUI would otherwise morph glyphs between
+                // the copies when the line changes, shuffling letters.
+                .contentTransition(.identity)
+            }
+            .onChange(of: isActive) { _, active in
+                isEasingOut = !active
+                guard !active else { return }
+                Task {
+                    try? await Task.sleep(for: .seconds(SyncedLyricsView.focusOutDuration + 0.3))
+                    if !isActive { isEasingOut = false }
+                }
+            }
+        } else {
+            Text(line.text.isEmpty ? "♪" : line.text)
+        }
+    }
+
+    /// Trailing spaces are left untagged, so a word's fill ends at its last letter.
+    private static func text(of words: [LyricWord]) -> Text {
+        words.enumerated().reduce(Text(verbatim: "")) { text, word in
+            let letters = String(word.element.text.reversed().drop { $0.isWhitespace }.reversed())
+            let space = String(word.element.text.dropFirst(letters.count))
+            let tagged = Text(verbatim: letters).customAttribute(LyricWordIndex(index: word.offset))
+            return Text("\(text)\(tagged)\(Text(verbatim: space))")
         }
     }
 }

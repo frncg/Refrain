@@ -4,7 +4,8 @@ import ImageIO
 import SwiftUI
 
 /// Decoded artwork, downsampled to `maxPixelSize`, with its average colour and luminance.
-final class Artwork {
+/// Immutable once made, so it's decoded off the main thread and handed over.
+final class Artwork: @unchecked Sendable {
     let image: NSImage
     let color: Color
     let luminance: Luminance
@@ -12,6 +13,12 @@ final class Artwork {
     let shade: Color
     /// A light, vivid version of `color`, to lift the background behind dark artwork with.
     let glow: Color
+    /// The artwork's main and accent colours, for the background's gradient.
+    let palette: Palette
+    /// A tiny blurred copy for the background shader (`backdrop(_:)`).
+    let backdrop: CGImage?
+    /// The `backdrop` pixel that marks where accents begin (`accentReference(_:accents:)`).
+    let accentReference: CGImage?
     let digest: String
     let cost: Int
 
@@ -20,7 +27,12 @@ final class Artwork {
     init?(data: Data, digest: String? = nil) {
         guard let cgImage = ImageDownsampling.cgImage(data, maxPixelSize: Self.maxPixelSize) else { return nil }
         image = NSImage(cgImage: cgImage, size: .zero)
-        (color, luminance, shade, glow) = Self.analyze(cgImage)
+        let palette = Palette(cgImage)
+        (color, luminance, shade, glow) = Self.analyze(cgImage, tint: palette.vividDominant)
+        let backdrop = Self.backdrop(cgImage)
+        self.palette = palette
+        self.backdrop = backdrop
+        accentReference = backdrop.flatMap { Self.accentReference($0, accents: palette.accent) }
         cost = cgImage.bytesPerRow * cgImage.height
         self.digest = digest ?? Self.digest(of: data)
     }
@@ -29,7 +41,12 @@ final class Artwork {
     init(image: NSImage) {
         self.image = image
         let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        (color, luminance, shade, glow) = cgImage.map(Self.analyze) ?? Self.blank
+        let palette = cgImage.map(Palette.init) ?? .black
+        (color, luminance, shade, glow) = cgImage.map { Self.analyze($0, tint: palette.vividDominant) } ?? Self.blank
+        let backdrop = cgImage.flatMap(Self.backdrop)
+        self.palette = palette
+        self.backdrop = backdrop
+        accentReference = backdrop.flatMap { Self.accentReference($0, accents: palette.accent) }
         cost = 0
         digest = UUID().uuidString
     }
@@ -89,7 +106,9 @@ final class Artwork {
     }
 
     /// From a 16×16 downscale in linear light. Avoids Core Image, whose context keeps GPU caches.
-    static func analyze(_ image: CGImage) -> (Color, Luminance, Color, Color) {
+    /// `shade` and `glow` take `tint`'s hue (the palette's dominant colour) when given, since the
+    /// average can be a hue the background barely shows (a brown scrim over a blue backdrop).
+    static func analyze(_ image: CGImage, tint: SIMD3<Float>? = nil) -> (Color, Luminance, Color, Color) {
         let side = 16
         guard let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB),
               let context = CGContext(
@@ -117,8 +136,9 @@ final class Artwork {
         let average = (red: sum.red / count, green: sum.green / count, blue: sum.blue / count)
         luminances.sort()
         let (red, green, blue) = (Double(average.red), Double(average.green), Double(average.blue))
-        let (shade, shadeLuminance) = tone(red: red, green: green, blue: blue, saturation: 1.5, brightness: 0.4)
-        let (glow, glowLuminance) = tone(red: red, green: green, blue: blue, saturation: 1.3, brightness: 0.85)
+        let hue = tint.map { (Double($0.x), Double($0.y), Double($0.z)) } ?? (red, green, blue)
+        let (shade, shadeLuminance) = tone(red: hue.0, green: hue.1, blue: hue.2, saturation: 1.5, brightness: 0.4)
+        let (glow, glowLuminance) = tone(red: hue.0, green: hue.1, blue: hue.2, saturation: 1.3, brightness: 0.85)
         let luminance = Luminance(
             average: relativeLuminance(red: red, green: green, blue: blue),
             bright: Double(luminances[luminances.count * 9 / 10]),

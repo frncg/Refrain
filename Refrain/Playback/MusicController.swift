@@ -17,7 +17,14 @@ final class MusicController {
     private(set) var artworkLuminance: Artwork.Luminance? = nil
     private(set) var artworkShade: Color? = nil
     private(set) var artworkGlow: Color? = nil
-    private(set) var isPlaying = false
+    private(set) var artworkPalette: Artwork.Palette? = nil
+    private(set) var artworkBackdrop: CGImage? = nil
+    private(set) var artworkAccentReference: CGImage? = nil
+    private(set) var isPlaying = false {
+        didSet {
+            if isPlaying != oldValue { resetClock() }
+        }
+    }
     private(set) var lyrics: Lyrics = .idle
     /// Bumped whenever `lyrics` is replaced, so views can transition between lyrics of the same kind.
     private(set) var lyricsID = 0
@@ -28,6 +35,37 @@ final class MusicController {
 
     var progress: Double {
         duration > 0 ? min(elapsed / duration, 1) : 0
+    }
+
+    /// When `elapsed` last changed. The adapter reports it every 0.25s, which is too coarse for word timings.
+    @ObservationIgnored private var elapsedDate = Date.now
+    /// A steady clock: playback time at a date, moved only when a report strays from it, so word
+    /// highlighting doesn't stutter on each report's small error.
+    @ObservationIgnored private var clock = (elapsed: TimeInterval(0), date: Date.now)
+    private static let clockTolerance: TimeInterval = 0.15
+    private static let extrapolationLimit: TimeInterval = 0.5
+
+    /// The playback time at `date`, carried on smoothly between reports while playing.
+    func elapsed(at date: Date) -> TimeInterval {
+        guard isPlaying else { return elapsed }
+        let steady = clock.elapsed + date.timeIntervalSince(clock.date)
+        // In case reports stop, as while buffering.
+        let latest = elapsed + min(max(date.timeIntervalSince(elapsedDate), 0), Self.extrapolationLimit)
+        return min(steady, latest)
+    }
+
+    private func report(elapsed reported: TimeInterval) {
+        let now = Date.now
+        if abs(clock.elapsed + now.timeIntervalSince(clock.date) - reported) > Self.clockTolerance {
+            clock = (reported, now)
+        }
+        elapsed = reported
+        elapsedDate = now
+    }
+
+    private func resetClock() {
+        clock = (elapsed, .now)
+        elapsedDate = .now
     }
 
     static let changeAnimation = Animation.smooth(duration: 0.6)
@@ -51,7 +89,7 @@ final class MusicController {
         }
 
         mediaController.onPlaybackTimeUpdate = { [weak self] elapsedTime in
-            MainActor.assumeIsolated { self?.elapsed = elapsedTime }
+            MainActor.assumeIsolated { self?.report(elapsed: elapsedTime) }
         }
 
         mediaController.onDecodingError = { error, _ in
@@ -115,19 +153,13 @@ final class MusicController {
         if var base64 = payload.artworkDataBase64 {
             let fingerprint = base64.withUTF8 { SHA256.hash(data: UnsafeRawBufferPointer($0)) }
             // A new track still caches repeated artwork (an album's) under itself.
-            if fingerprint != artworkFingerprint || isNewTrack, let data = Data(base64Encoded: base64) {
+            if fingerprint != artworkFingerprint || isNewTrack {
                 artworkFingerprint = fingerprint
-                let digest = Artwork.digest(of: data)
-                if digest != currentArtwork?.digest, let new = Artwork(data: data, digest: digest) {
-                    setArtwork(new)
-                }
-                if let currentArtwork {
-                    artworkCache.store(currentArtwork, data: data, title: payload.title, artist: payload.artist, album: payload.album)
-                }
+                decodeArtwork(base64, title: payload.title, artist: payload.artist, album: payload.album)
             }
         } else if isNewTrack {
-            setArtwork(artworkCache.artwork(title: payload.title, artist: payload.artist, album: payload.album))
             artworkFingerprint = nil
+            loadCachedArtwork(title: payload.title, artist: payload.artist, album: payload.album)
         }
 
         if isNewTrack || isNewSource {
@@ -136,6 +168,45 @@ final class MusicController {
     }
 
     @ObservationIgnored private var currentArtwork: Artwork?
+    /// Decoding or loading the artwork, off the main thread: decoding, the palette's clustering and
+    /// the backdrop analysis took about 95ms there, enough to stall a track change's animation.
+    @ObservationIgnored private var artworkTask: Task<Void, Never>?
+
+    private func decodeArtwork(_ base64: String, title: String?, artist: String?, album: String?) {
+        artworkTask?.cancel()
+        let track = trackID
+        let shown = currentArtwork?.digest
+        artworkTask = Task {
+            let decoded = await Task.detached(priority: .userInitiated) { () -> (data: Data, digest: String, artwork: Artwork?)? in
+                guard let data = Data(base64Encoded: base64) else { return nil }
+                let digest = Artwork.digest(of: data)
+                // Payloads repeat the artwork; only new artwork is decoded.
+                return (data, digest, digest == shown ? nil : Artwork(data: data, digest: digest))
+            }.value
+            guard !Task.isCancelled, track == trackID, let decoded else { return }
+            if let artwork = decoded.artwork {
+                withAnimation(Self.changeAnimation) { setArtwork(artwork) }
+            }
+            if let currentArtwork, currentArtwork.digest == decoded.digest {
+                artworkCache.store(currentArtwork, data: decoded.data, title: title, artist: artist, album: album)
+            }
+        }
+    }
+
+    /// Shows a new track's artwork from the cache: at once from memory, or once read from disk.
+    private func loadCachedArtwork(title: String?, artist: String?, album: String?) {
+        artworkTask?.cancel()
+        if let cached = artworkCache.cached(title: title, artist: artist, album: album) {
+            setArtwork(cached)
+            return
+        }
+        let track = trackID
+        artworkTask = Task {
+            let found = await artworkCache.artwork(title: title, artist: artist, album: album)
+            guard !Task.isCancelled, track == trackID else { return }
+            withAnimation(Self.changeAnimation) { setArtwork(found) }
+        }
+    }
 
     private func setArtwork(_ new: Artwork?) {
         currentArtwork = new
@@ -144,6 +215,9 @@ final class MusicController {
         artworkLuminance = new?.luminance
         artworkShade = new?.shade
         artworkGlow = new?.glow
+        artworkPalette = new?.palette
+        artworkBackdrop = new?.backdrop
+        artworkAccentReference = new?.accentReference
     }
 
     private func cacheLyrics(_ lyrics: Lyrics, for key: String) {

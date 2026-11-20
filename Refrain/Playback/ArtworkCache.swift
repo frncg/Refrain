@@ -23,17 +23,29 @@ final class ArtworkCache {
         }
     }
 
-    func artwork(title: String?, artist: String?, album: String?) -> Artwork? {
-        for key in Self.keys(title: title, artist: artist, album: album) {
-            if let artwork = memory.object(forKey: key as NSString) {
-                return artwork
+    /// The artwork if it's in memory, without touching the disk.
+    func cached(title: String?, artist: String?, album: String?) -> Artwork? {
+        Self.keys(title: title, artist: artist, album: album).lazy
+            .compactMap { self.memory.object(forKey: $0 as NSString) }
+            .first
+    }
+
+    /// The artwork from memory, or else read and decoded from disk off the main thread.
+    func artwork(title: String?, artist: String?, album: String?) async -> Artwork? {
+        if let cached = cached(title: title, artist: artist, album: album) { return cached }
+        let keys = Self.keys(title: title, artist: artist, album: album)
+        let files = keys.map(file)
+        let found = await Task.detached(priority: .userInitiated) { () -> (index: Int, artwork: Artwork)? in
+            for (index, file) in files.enumerated() {
+                if let data = try? Data(contentsOf: file), let artwork = Artwork(data: data) {
+                    return (index, artwork)
+                }
             }
-            if let data = try? Data(contentsOf: file(key)), let artwork = Artwork(data: data) {
-                memory.setObject(artwork, forKey: key as NSString, cost: artwork.cost)
-                return artwork
-            }
-        }
-        return nil
+            return nil
+        }.value
+        guard let found else { return nil }
+        memory.setObject(found.artwork, forKey: keys[found.index] as NSString, cost: found.artwork.cost)
+        return found.artwork
     }
 
     func store(_ artwork: Artwork, data: Data, title: String?, artist: String?, album: String?) {
