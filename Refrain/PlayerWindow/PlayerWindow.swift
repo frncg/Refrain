@@ -9,9 +9,10 @@ struct PlayerWindow: View {
     let music: MusicController
 
     @Environment(\.dismissWindow) private var dismissWindow
-    @State private var expanded = true
     @State private var hovering = false
     @State private var resizing = false
+    /// False while minimized or covered, so the background and lyrics stop animating.
+    @State private var isVisible = true
     @Namespace private var namespace
 
     /// The player column's height besides its artwork: track info, progress and controls.
@@ -87,10 +88,12 @@ struct PlayerWindow: View {
                 } else {
                     NowPlayingView(
                         music: music,
-                        expanded: $expanded,
+                        // Always the full player: the miniplayer is for the lock screen.
+                        expanded: .constant(true),
                         metrics: Self.metrics(for: geometry.size),
                         sharedNamespace: namespace,
-                        floatingArtwork: true
+                        floatingArtwork: true,
+                        collapsible: false
                     ) {
                         dismissWindow(id: Self.id)
                     }
@@ -108,6 +111,8 @@ struct PlayerWindow: View {
         .background(TrafficLights(visible: hovering))
         .background(LiveResizeReader(isResizing: $resizing))
         .environment(\.isLiveResizing, resizing)
+        .background(WindowVisibilityReader(isVisible: $isVisible))
+        .environment(\.isWindowVisible, isVisible)
         // A Dock icon while open, so the window can be reached with Command-Tab and from Mission Control.
         .onAppear { NSApp.setActivationPolicy(.regular) }
         .onDisappear { NSApp.setActivationPolicy(.accessory) }

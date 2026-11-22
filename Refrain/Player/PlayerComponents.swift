@@ -197,13 +197,31 @@ struct PlaybackWaveform: View {
         .foregroundStyle(tint.opacity(isPlaying ? 0.9 : 0.5))
         .animation(.easeOut(duration: 0.08), value: audio.levels)
         .animation(.spring(duration: 0.4), value: isPlaying)
-        .onAppear { audio.start() }
-        .onDisappear { audio.stop() }
+        .usesSystemAudioWhileVisible()
     }
 
     private func height(_ band: Int) -> CGFloat {
         let level = isPlaying ? CGFloat(audio.levels[band]) : 0
         return barWidth + (maxHeight - barWidth) * level
+    }
+}
+
+/// The elapsed or remaining time. Its own view, so the elapsed time's reports (4 a second)
+/// re-render only the label, not the player around it; and not at all while its window is hidden.
+struct PlaybackTime: View {
+    let music: MusicController
+    let scrub: Double?
+    var remaining = false
+
+    @Environment(\.isWindowVisible) private var isWindowVisible
+
+    var body: some View {
+        if isWindowVisible {
+            let elapsed = displayedElapsed(music, scrub: scrub)
+            Text(remaining ? remainingTime(music.duration, elapsed: elapsed) : formatTime(elapsed))
+        } else {
+            Text(verbatim: "")
+        }
     }
 }
 

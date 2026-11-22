@@ -33,6 +33,7 @@ struct MenuBarPlayer: View {
         .frame(width: 300)
         .environment(\.playerTint, .primary)
         .background(WindowVisibilityReader(isVisible: $isVisible))
+        .environment(\.isWindowVisible, isVisible)
         .onChange(of: lyricsVisible) { _, visible in
             UserDefaults.standard.set(visible, forKey: Self.lyricsVisibleKey)
         }
@@ -57,11 +58,10 @@ struct MenuBarPlayer: View {
     }
 
     private var progress: some View {
-        let elapsed = displayedElapsed(music, scrub: scrub)
         return HStack(spacing: 8) {
-            Text(formatTime(elapsed))
+            PlaybackTime(music: music, scrub: scrub)
             ScrubBar(music: music, scrub: $scrub, height: 5)
-            Text(remainingTime(music.duration, elapsed: elapsed))
+            PlaybackTime(music: music, scrub: scrub, remaining: true)
         }
         .font(.caption2.monospacedDigit())
         .foregroundStyle(.secondary)

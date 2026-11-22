@@ -11,6 +11,8 @@ struct NowPlayingView: View {
     var sharedNamespace: Namespace.ID?
     /// Leaves an empty slot for an artwork drawn above (`ArtworkSlot`).
     var floatingArtwork = false
+    /// Whether tapping the artwork collapses it into the miniplayer (not in the player window).
+    var collapsible = true
     var onExit: () -> Void
 
     @Namespace private var ownNamespace
@@ -47,7 +49,7 @@ struct NowPlayingView: View {
                             withAnimation(transition.animation) { lyricsVisible.toggle() }
                         },
                         artworkMaxWidth: showsBigArtwork ? metrics.bigArtworkWidth : metrics.artworkWidth,
-                        onCollapse: { setExpanded(false) },
+                        onCollapse: collapsible ? { setExpanded(false) } : nil,
                         onArtworkMidY: { artworkMidY = $0 }
                     )
                     .frame(width: showsBigArtwork ? metrics.bigColumnWidth : metrics.columnWidth)
@@ -149,13 +151,12 @@ private struct PlayerColumn: View {
     let floatingArtwork: Bool
     let lyricsButton: LyricsButton
     var artworkMaxWidth: CGFloat?
-    var onCollapse: () -> Void
+    var onCollapse: (() -> Void)?
     var onArtworkMidY: (CGFloat) -> Void
 
     @State private var scrub: Double?
 
     var body: some View {
-        let elapsed = displayedElapsed(music, scrub: scrub)
         VStack(alignment: .leading, spacing: 14) {
             ArtworkSlot(image: music.artwork, cornerRadius: 12, floating: floatingArtwork)
                 .onGeometryChange(for: CGFloat.self) { proxy in
@@ -171,7 +172,8 @@ private struct PlayerColumn: View {
                 .scaleEffect(music.isPlaying ? 1 : 0.85)
                 .animation(.spring(duration: 0.5, bounce: 0.3), value: music.isPlaying)
                 .contentShape(Rectangle())
-                .onTapGesture(perform: onCollapse)
+                .onTapGesture { onCollapse?() }
+                .allowsHitTesting(onCollapse != nil)
 
             TrackInfoView(music: music, titleFont: .title3.bold())
                 .matchedGeometryEffect(id: PlayerMatched.info, in: namespace, properties: .position)
@@ -180,10 +182,10 @@ private struct PlayerColumn: View {
                 ScrubBar(music: music, scrub: $scrub)
                     .matchedGeometryEffect(id: PlayerMatched.progress, in: namespace)
                 HStack {
-                    Text(formatTime(elapsed))
+                    PlaybackTime(music: music, scrub: scrub)
                         .matchedGeometryEffect(id: PlayerMatched.current, in: namespace)
                     Spacer()
-                    Text(remainingTime(music.duration, elapsed: elapsed))
+                    PlaybackTime(music: music, scrub: scrub, remaining: true)
                         .matchedGeometryEffect(id: PlayerMatched.duration, in: namespace)
                 }
                 .font(.caption.monospacedDigit())
@@ -212,7 +214,6 @@ private struct MiniPlayer: View {
     @State private var scrub: Double?
 
     var body: some View {
-        let elapsed = displayedElapsed(music, scrub: scrub)
         VStack(spacing: 14) {
             HStack(spacing: 14) {
                 ArtworkSlot(image: music.artwork, cornerRadius: 8, floating: floatingArtwork)
@@ -232,11 +233,11 @@ private struct MiniPlayer: View {
             .onTapGesture(perform: onExpand)
 
             HStack(spacing: 10) {
-                Text(formatTime(elapsed))
+                PlaybackTime(music: music, scrub: scrub)
                     .matchedGeometryEffect(id: PlayerMatched.current, in: namespace)
                 ScrubBar(music: music, scrub: $scrub)
                     .matchedGeometryEffect(id: PlayerMatched.progress, in: namespace)
-                Text(remainingTime(music.duration, elapsed: elapsed))
+                PlaybackTime(music: music, scrub: scrub, remaining: true)
                     .matchedGeometryEffect(id: PlayerMatched.duration, in: namespace)
             }
             .font(.caption.monospacedDigit())

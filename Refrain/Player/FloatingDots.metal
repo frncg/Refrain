@@ -1,5 +1,4 @@
 #include <metal_stdlib>
-#include <SwiftUI/SwiftUI_Metal.h>
 using namespace metal;
 
 namespace {
@@ -57,13 +56,12 @@ namespace {
     }
 }
 
-/// Floating dots after iOS 7's wallpaper: a gradient from the `dominant` colour, its hue turning
-/// toward the bottom (as iOS 7's went from teal to purple), with three layers of soft, glowing dots drifting right to left. Nearer layers are
-/// bigger, brighter, sharper and faster, for parallax. Each dot is its own vivid colour, the
-/// background's hue turned up to 20° either way, lighter and more saturated,
-/// and adds light with a bright core and a soft halo, so it looks luminous rather than a translucent
+/// Floating dots after iOS 7's wallpaper: the `dominant` colour from light at the top to dark at
+/// the bottom, with three layers of soft, glowing dots drifting right to left. Nearer layers are
+/// bigger, brighter, sharper and faster, for parallax. Each dot is a lighter, more vivid shade of
+/// the same hue, and adds light with a bright core and a soft halo, so it looks luminous rather than a translucent
 /// white overlay. Each breathes in size on its own rhythm and swells a little on the beat (`pulse`).
-[[ stitchable ]] half4 floatingDots(
+static half4 floatingDotsShader(
     float2 position, half4 color,
     float2 size, float time, float pulse,
     half4 dominant
@@ -72,19 +70,16 @@ namespace {
     float aspect = size.x / size.y;
     float y = position.y / size.y;
     float t = time;
-    float3 main = float3(dominant.rgb);
     // 1.5× the chroma, in OKLab: an RGB saturation clipped rose's red and slid it toward yellow.
-    // Converted once per pixel; each nearby dot's colour is turned from it.
-    float3 mainLab = toOKLab(decode(main));
+    // Converted once per pixel; each nearby dot's colour is made from it.
+    float3 mainLab = toOKLab(decode(float3(dominant.rgb)));
     mainLab.yz *= 1.5;
-    main = encode(fromOKLab(mainLab));
 
-    // The top a deeper version of the main colour, the middle lighter, the bottom deeper again
-    // with its hue turned about 25°.
-    float3 top = main * 0.7;
-    float3 middle = mix(main, float3(1.0), 0.3);
-    float3 bottom = shifted(mainLab, 0.45, 0.45, 0.07);
-    float3 rgb = y < 0.5 ? mix(top, middle, smoothstep(0.0, 0.5, y)) : mix(middle, bottom, smoothstep(0.5, 1.0, y));
+    // The main colour only, light at the top to dark at the bottom (less chroma there, so a
+    // vivid colour doesn't clip).
+    float3 lightLab = float3(0.64, mainLab.yz);
+    float3 darkLab = float3(0.3, mainLab.yz * 0.75);
+    float3 rgb = encode(fromOKLab(mix(lightLab, darkLab, smoothstep(-0.1, 1.1, y))));
 
     // A dot may be up to this far off either side, so it drifts in and out of view whole.
     float margin = 0.25;
@@ -108,10 +103,9 @@ namespace {
             // Far dots are out of focus: softer edges.
             float soft = r * (0.35 - 0.25 * near);
             float disc = 1.0 - smoothstep(r - soft, r + soft * 0.4, distance);
-            // Its own colour: the background's hue turned up to 20° either way (40° reached yellow
-            // dots on rose; mixing in the artwork's accents, often hair or skin, made warm dots on
-            // blue), lighter and more vivid the nearer it is.
-            float3 tone = shifted(mainLab, (c - 0.5) * 0.7, 0.72 + 0.12 * near + 0.05 * e, 0.11 + 0.05 * near);
+            // The background's hue, lighter and more vivid the nearer it is. Turning the hue
+            // (even ±20°) gave blue and yellow dots on rose.
+            float3 tone = shifted(mainLab, 0.0, 0.72 + 0.12 * near + 0.05 * e, 0.11 + 0.05 * near);
             float alpha = (0.35 + 0.35 * near) * (0.6 + 0.4 * a);
             // A luminous core that brightens toward the middle, a faint rim, and a soft halo.
             float core = 1.0 - smoothstep(0.0, r, distance);
@@ -127,4 +121,14 @@ namespace {
     rgb = clamp(mix(float3(luma), rgb, 1.0 + 0.3 * pulse) + 0.01 * pulse, 0.0, 1.0);
     rgb += (hash(position + fract(t)) - 0.5) / 255.0;
     return half4(half3(rgb), 1.0h);
+}
+
+/// `floatingDots` for `ShaderCanvas`, which binds its inputs in this layout.
+fragment half4 floatingDotsFragment(
+    float4 position [[position]],
+    constant float4 &geometry [[buffer(0)]],
+    constant float4 &parameters [[buffer(1)]],
+    constant float4 &dominant [[buffer(2)]]
+) {
+    return floatingDotsShader(position.xy * geometry.zw, half4(0.0h), geometry.xy, parameters.x, parameters.y, half4(dominant));
 }

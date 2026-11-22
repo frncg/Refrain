@@ -19,7 +19,6 @@ struct VerticalPlayer: View {
     private let animation = NowPlayingTransition().animation
 
     var body: some View {
-        let elapsed = displayedElapsed(music, scrub: scrub)
         VStack(spacing: 0) {
             ZStack {
                 if lyricsVisible && trackHasLyrics {
@@ -58,10 +57,10 @@ struct VerticalPlayer: View {
                 ScrubBar(music: music, scrub: $scrub)
                     .matchedGeometryEffect(id: PlayerMatched.progress, in: namespace)
                 HStack {
-                    Text(formatTime(elapsed))
+                    PlaybackTime(music: music, scrub: scrub)
                         .matchedGeometryEffect(id: PlayerMatched.current, in: namespace)
                     Spacer()
-                    Text(remainingTime(music.duration, elapsed: elapsed))
+                    PlaybackTime(music: music, scrub: scrub, remaining: true)
                         .matchedGeometryEffect(id: PlayerMatched.duration, in: namespace)
                 }
                 .font(.caption.monospacedDigit())

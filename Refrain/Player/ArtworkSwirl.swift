@@ -10,29 +10,25 @@ struct ArtworkSwirl: View {
     let palette: Artwork.Palette
     /// The beat (`SystemAudioLevels.pulse`), read on each frame rather than observed.
     var pulse: () -> Double = { 0 }
-    /// How far through the song, 0–1: the swirl shifts over the song.
-    var progress: Double = 0
     /// Saturation on top of the shader's own, which the scrim raises.
     var saturation: Double = 1
 
     static let speed: Float = 0.5
+    /// Nothing in the swirl is finer than the backdrop's texels, so it renders at a fraction of the
+    /// patterns' resolution and is scaled up.
+    static let pixelBudget: CGFloat = 250_000
 
     var body: some View {
-        ShaderCanvas { size, time in
+        ShaderCanvas(pixelBudget: Self.pixelBudget, inputs: ShaderInputs(
+            function: "artworkSwirlFragment",
+            dominant: palette.dominantColor,
+            accents: palette.accentColors,
+            images: [backdrop, accentReference]
+        ) { [pulse, saturation] time in
             // Half speed: the spins, the twist's wander and the drift.
             let time = time * Self.speed
-            return ShaderLibrary.artworkSwirl(
-                .float2(size),
-                .float(time),
-                .float(Float(pulse())),
-                .float(time / 8),
-                .float(Float(saturation)),
-                .image(Image(decorative: backdrop, scale: 1)),
-                .image(Image(decorative: accentReference, scale: 1)),
-                .color(palette.dominantColor),
-                .colorArray(palette.accentColors)
-            )
-        }
+            return ShaderFrame(time: time, pulse: Float(pulse()), drift: time / 8, saturation: Float(saturation))
+        })
     }
 }
 

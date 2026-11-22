@@ -197,10 +197,23 @@ struct KaraokeTextRenderer: TextRenderer {
             : Self.feather + min(max(Double(word.letters - 6) / 10, 0), 1) * Self.longWordFeather)
         let edge = fillEdge(of: word, widths: widths, feather: feather)
         let count = glyphs.count
+        let pixel = 1 / max(context.environment.displayScale, 1)
+
+        if word.motion == .word, Self.isContiguous(glyphs) {
+            // The glyphs move as one, so they share one pixel snap and one fill mask.
+            let motion = motion(of: word, glyph: 0, count: count, pixel: pixel)
+            let lift = motion.y * activation
+            Self.draw(displacedBy: CGSize(width: 0, height: lift), in: context) { shifted in
+                var wordContext = shifted
+                wordContext.translateBy(x: 0, y: lift)
+                fill(glyphs, litUntil: glyphs[0].rect.minX + edge, feather: feather, in: wordContext)
+            }
+            return
+        }
 
         var advance: CGFloat = 0
         for (index, glyph) in glyphs.enumerated() {
-            var motion = motion(of: word, glyph: index, count: count)
+            var motion = motion(of: word, glyph: index, count: count, pixel: pixel)
             motion.x *= activation
             motion.y *= activation
             motion.scale = 1 + (motion.scale - 1) * activation
@@ -225,9 +238,16 @@ struct KaraokeTextRenderer: TextRenderer {
                     glow.addFilter(.shadow(color: glowColor, radius: fontSize * 0.15, options: .shadowOnly))
                     glow.draw(glyph.slice)
                 }
-                fill(glyph, litUntil: litUntil, feather: feather, in: glyphContext)
+                fill([glyph], litUntil: litUntil, feather: feather, in: glyphContext)
             }
             advance += glyph.rect.width
+        }
+    }
+
+    /// Glyphs side by side on one line, as a word's are unless it wraps.
+    private static func isContiguous(_ glyphs: [Glyph]) -> Bool {
+        zip(glyphs, glyphs.dropFirst()).allSatisfy { previous, next in
+            abs(next.rect.minX - previous.rect.maxX) < 0.5 && abs(next.origin.y - previous.origin.y) < 0.5
         }
     }
 
@@ -236,6 +256,10 @@ struct KaraokeTextRenderer: TextRenderer {
     /// filter or layer, so lifts and spreads moved in visible steps and swelling letters shimmered.
     /// This snaps the displacement to the pixel corners around it and draws at each, blended
     /// additively by how close it is (bilinearly), which is what resampling a moved image would give.
+    /// Lighter copies are left out: a settling spring stays a fraction of a pixel short for a while,
+    /// and the extra copy needs an offscreen layer.
+    private static let minimumCopyWeight: CGFloat = 0.05
+
     private static func draw(displacedBy displacement: CGSize, in context: GraphicsContext, _ draw: (GraphicsContext) -> Void) {
         let scale = max(context.environment.displayScale, 1)
         let x = displacement.width * scale, y = displacement.height * scale
@@ -246,7 +270,7 @@ struct KaraokeTextRenderer: TextRenderer {
             (1 - fx, -fy, fx * (1 - fy)),
             (-fx, 1 - fy, (1 - fx) * fy),
             (1 - fx, 1 - fy, fx * fy),
-        ].filter { $0.weight > 0.02 }
+        ].filter { $0.weight > minimumCopyWeight }
         let total = copies.reduce(0) { $0 + $1.weight }
 
         if copies.count == 1, let copy = copies.first {
@@ -304,8 +328,10 @@ struct KaraokeTextRenderer: TextRenderer {
         var glow: Double = 0
     }
 
-    private func motion(of word: KaraokePlan.Word, glyph index: Int, count: Int) -> Motion {
-        let lift = fontSize * Self.lift
+    /// `pixel` is a device pixel in points: unsung words sit a whole number of them low, so they
+    /// need only one copy in `draw(displacedBy:)`.
+    private func motion(of word: KaraokePlan.Word, glyph index: Int, count: Int, pixel: CGFloat) -> Motion {
+        let lift = (fontSize * Self.lift / pixel).rounded() * pixel
         let duration = word.duration
         let riseResponse = max(duration, Self.minimumRise)
         switch word.motion {
@@ -339,37 +365,38 @@ struct KaraokeTextRenderer: TextRenderer {
     }
 
     /// Lit left of `litUntil`, dim right of `litUntil + feather`, blended between. The two parts are
-    /// masked by complementary gradients, so the glyph is drawn once over, never twice where they meet.
+    /// masked by complementary gradients, so each glyph is drawn once over, never twice where they meet.
     /// Dimming fades with `activation`.
-    private func fill(_ glyph: Glyph, litUntil: CGFloat, feather: CGFloat, in context: GraphicsContext) {
-        let rect = glyph.rect
+    private func fill(_ glyphs: [Glyph], litUntil: CGFloat, feather: CGFloat, in context: GraphicsContext) {
         let dimFrom = litUntil + feather
         let dimOpacity = 1 - activation * (1 - Self.unsungOpacity)
 
-        if litUntil >= rect.maxX - 0.01 || dimOpacity > 0.999 {
-            context.draw(glyph.slice)
-            return
+        var dim = context
+        dim.opacity *= dimOpacity
+        var edge: [Glyph] = []
+        for glyph in glyphs {
+            if litUntil >= glyph.rect.maxX - 0.01 || dimOpacity > 0.999 {
+                context.draw(glyph.slice)
+            } else if dimFrom <= glyph.rect.minX + 0.01 {
+                dim.draw(glyph.slice)
+            } else {
+                edge.append(glyph)
+            }
         }
-        if dimFrom <= rect.minX + 0.01 {
-            var dim = context
-            dim.opacity *= dimOpacity
-            dim.draw(glyph.slice)
-            return
-        }
+        guard let first = edge.first else { return }
 
+        let bounds = edge.dropFirst().reduce(first.rect) { $0.union($1.rect) }
         // Generous, since ink can overhang the typographic bounds.
-        let area = Path(rect.insetBy(dx: -rect.width, dy: -rect.height))
-        let start = CGPoint(x: litUntil, y: rect.midY)
-        let end = CGPoint(x: dimFrom, y: rect.midY)
+        let area = Path(bounds.insetBy(dx: -bounds.height, dy: -bounds.height))
+        let start = CGPoint(x: litUntil, y: bounds.midY)
+        let end = CGPoint(x: dimFrom, y: bounds.midY)
         context.drawLayer { layer in
-            layer.draw(glyph.slice)
+            for glyph in edge { layer.draw(glyph.slice) }
             layer.blendMode = .destinationIn
             layer.fill(area, with: .linearGradient(Gradient(colors: [.black, .clear]), startPoint: start, endPoint: end))
         }
-        var dim = context
-        dim.opacity *= dimOpacity
         dim.drawLayer { layer in
-            layer.draw(glyph.slice)
+            for glyph in edge { layer.draw(glyph.slice) }
             layer.blendMode = .destinationIn
             layer.fill(area, with: .linearGradient(Gradient(colors: [.clear, .black]), startPoint: start, endPoint: end))
         }

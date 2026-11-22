@@ -21,6 +21,8 @@ struct BlurredArtworkBackground: View {
     @AppStorage(BackgroundStyle.key) private var style: BackgroundStyle = .gradientMesh
     @State private var clearTask: Task<Void, Never>?
     private static let crossfade = Animation.easeInOut(duration: 1)
+    private static let styleFadeDuration: Double = 2.5
+    private static let styleCrossfade = Animation.easeInOut(duration: styleFadeDuration)
     /// Some players send a new track before its artwork; within this, old fades straight into new.
     private static let artworkGrace: Duration = .seconds(1.5)
 
@@ -90,24 +92,25 @@ struct BlurredArtworkBackground: View {
                                     accentReference: shownReference,
                                     palette: shownPalette,
                                     pulse: pulse,
-                                    progress: music.progress,
                                     saturation: Self.saturation + Self.scrimSaturation * scrim
                                 )
-                            case .waves, .dots:
-                                PatternBackground(style: style, palette: shownPalette, pulse: pulse, progress: music.progress)
+                            case .waves, .dots, .flurry:
+                                PatternBackground(style: style, palette: shownPalette, pulse: pulse)
                             }
                         }
+                            // Per layer, so a fading-out layer keeps its own style's opacity.
+                            // The patterns cover the average colour fully: Say Now's peach average warmed rose dots olive.
+                            .opacity(style == .gradientMesh ? Self.artworkOpacity : 1)
                             .id(generation)
                             .zIndex(Double(generation))
-                            // The old artwork stays until covered, so the crossfade doesn't dip.
+                            // The old layer stays until covered (the slower style fade included), so the
+                            // crossfade doesn't dip, then fades out from under the translucent swirl.
                             .transition(.asymmetric(
                                 insertion: .opacity,
-                                removal: .opacity.animation(.linear(duration: 0.01).delay(1))
+                                removal: .opacity.animation(.easeInOut(duration: 0.6).delay(Self.styleFadeDuration))
                             ))
                     }
                 }
-                // The patterns cover the average colour fully: Say Now's peach average warmed rose dots olive.
-                .opacity(style == .gradientMesh ? Self.artworkOpacity : 1)
             }
             .overlay {
                 Rectangle()
@@ -123,10 +126,9 @@ struct BlurredArtworkBackground: View {
             }
             .clipped()
             .onChange(of: music.artwork, initial: true) { _, artwork in show(artwork) }
-            // A new style fades in over the old one, as new artwork does.
-            .onChange(of: style) { withAnimation(Self.crossfade) { generation += 1 } }
-            .onAppear { audio.start() }
-            .onDisappear { audio.stop() }
+            // A new style fades in slowly over the old one.
+            .onChange(of: style) { withAnimation(Self.styleCrossfade) { generation += 1 } }
+            .usesSystemAudioWhileVisible()
     }
 
     private func show(_ artwork: NSImage?) {

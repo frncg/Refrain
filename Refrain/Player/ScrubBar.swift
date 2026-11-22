@@ -11,6 +11,8 @@ struct ScrubBar: View {
     @State private var startProgress: Double?
     @State private var ignoringPress = false
     @Environment(\.playerTint) private var tint
+    /// Not followed while hidden, so playback reports don't re-render it.
+    @Environment(\.isWindowVisible) private var isWindowVisible
 
     static let pressedGrowth: CGFloat = 1.5
     static let pressAnimation = Animation.spring(duration: 0.3)
@@ -24,7 +26,7 @@ struct ScrubBar: View {
                 .overlay(alignment: .leading) {
                     Rectangle()
                         .fill(tint)
-                        .frame(width: geometry.size.width * (scrub ?? music.progress))
+                        .frame(width: geometry.size.width * (scrub ?? (isWindowVisible ? music.progress : 0)))
                 }
                 .clipShape(Capsule())
                 .frame(height: height * growth)

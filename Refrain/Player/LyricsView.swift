@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct LyricsStyle {
+struct LyricsStyle: Equatable {
     var lineSize: CGFloat = 42
     var lineSpacing: CGFloat = 24
     /// Lets the first and last lines scroll to the active position.
@@ -73,13 +73,19 @@ struct LyricsColumn: View {
                 time: { [karaoke] date in music.elapsed(at: date) - karaoke.delay },
                 onSeek: music.seek
             )
+            // Its closures are new on each of the elapsed time's reports (4 a second), so without
+            // this every line was rebuilt each time.
+            .equatable()
         case .plain(let text):
             ScrollView(showsIndicators: false) {
-                Text(text)
-                    .font(.system(size: style.plainSize, weight: .bold))
-                    .foregroundStyle(tint.opacity(0.8))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, style.plainPadding)
+                VStack(alignment: .leading, spacing: style.plainSize) {
+                    Text(text)
+                        .font(.system(size: style.plainSize, weight: .bold))
+                        .foregroundStyle(tint.opacity(0.8))
+                    LyricsAttribution(size: style.plainSize)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, style.plainPadding)
             }
         case .loading:
             ProgressView()
@@ -102,7 +108,23 @@ struct LyricsColumn: View {
     }
 }
 
-private struct SyncedLyricsView: View {
+/// Where the lyrics come from, after their last line: smaller than the lyrics, semibold and
+/// translucent.
+private struct LyricsAttribution: View {
+    /// The lyrics' text size.
+    let size: CGFloat
+
+    @Environment(\.playerTint) private var tint
+
+    var body: some View {
+        Text("Sourced from Lrc.Red or LRCLIB")
+            .font(.system(size: max(size * 0.4, 11), weight: .semibold))
+            .foregroundStyle(tint.opacity(0.4))
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct SyncedLyricsView: View, Equatable {
     let lines: [LyricLine]
     let activeIndex: Int?
     let scrollIndex: Int?
@@ -112,6 +134,12 @@ private struct SyncedLyricsView: View {
     /// The playback time at a date, for word timings.
     let time: (Date) -> TimeInterval
     var onSeek: (TimeInterval) -> Void
+
+    /// The closures always read the same controller, so they're left out.
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.lines == b.lines && a.activeIndex == b.activeIndex && a.scrollIndex == b.scrollIndex
+            && a.style == b.style && a.focus == b.focus && a.isPlaying == b.isPlaying
+    }
 
     @Environment(\.playerTint) private var tint
     @Environment(\.isLiveResizing) private var isLiveResizing
@@ -275,6 +303,10 @@ private struct SyncedLyricsView: View {
                         }
                         .id(line.id)
                 }
+                LyricsAttribution(size: style.lineSize)
+                    .opacity(revealed ? 1 : 0)
+                    .offset(y: lag)
+                    .animation(lagAnimation(for: lines.count), value: lag)
             }
             .animation(.interpolatingSpring(.smooth), value: activeIndex)
             .animation(.easeOut(duration: 0.15), value: hoveredID)
@@ -339,6 +371,7 @@ private struct LyricLineText: View {
     let time: (Date) -> TimeInterval
 
     @Environment(\.playerTint) private var tint
+    @Environment(\.isWindowVisible) private var isWindowVisible
     /// Ticking on while the line eases out, so a word still being sung when the next line takes
     /// over (it does 0.5s early) finishes filling rather than freezing.
     @State private var isEasingOut = false
@@ -365,7 +398,7 @@ private struct LyricLineText: View {
             let text = Self.text(of: words)
             let plan = KaraokePlan(words)
             // Always present, so the line keeps its identity; it only ticks while it's animating.
-            TimelineView(.animation(paused: !(isPlaying && (isActive || isEasingOut)))) { context in
+            TimelineView(.animation(paused: !(isWindowVisible && isPlaying && (isActive || isEasingOut)))) { context in
                 let now = time(context.date)
                 text.textRenderer(KaraokeTextRenderer(
                     plan: plan,

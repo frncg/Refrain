@@ -1,5 +1,4 @@
 #include <metal_stdlib>
-#include <SwiftUI/SwiftUI_Metal.h>
 using namespace metal;
 
 namespace {
@@ -41,11 +40,11 @@ namespace {
 /// whose centre wanders (Apple twists 3.25 radians about the centre, which read as a spiral). `image`
 /// is a tiny, pre-blurred copy of the artwork, so the blur is cheap. The result is saturated and
 /// recoloured as one layer: the accent colours where it's closest to them (set by
-/// `reference`), more on the beat (`pulse`), and the `dominant` colour everywhere else. `progress`
-/// (0–1 through the song) shifts the spins and the twist, so the song's parts differ.
-[[ stitchable ]] half4 artworkSwirl(
+/// `reference`), more on the beat (`pulse`), and the `dominant` colour everywhere else. `drift`
+/// (a slow phase from the time, not the song's progress) shifts the spins and the twist.
+static half4 artworkSwirlShader(
     float2 position, half4 color,
-    float2 size, float time, float pulse, float progress, float saturation,
+    float2 size, float time, float pulse, float drift, float saturation,
     texture2d<half> image,
     texture2d<half> reference,
     half4 dominant,
@@ -54,7 +53,7 @@ namespace {
     float unit = max(size.x, size.y);
     float2 center = size * 0.5;
     float t = time;
-    float drift = progress * 4.0;
+    drift *= 4.0;
 
     // A gentle twist about a slowly wandering point, mapping each output point back to its source.
     float2 twistCenter = center + unit * 0.18 * float2(sin(t * 0.021 + drift), cos(t * 0.017 - drift * 0.6));
@@ -129,4 +128,22 @@ namespace {
     // Dither, so the smooth gradient doesn't band.
     rgb += (hash(position + fract(t)) - 0.5) / 255.0;
     return half4(half3(rgb), 1.0h);
+}
+
+/// `artworkSwirl` for `ShaderCanvas`, which binds its inputs in this layout.
+fragment half4 artworkSwirlFragment(
+    float4 position [[position]],
+    constant float4 &geometry [[buffer(0)]],
+    constant float4 &parameters [[buffer(1)]],
+    constant float4 &dominant [[buffer(2)]],
+    device const half4 *accent [[buffer(3)]],
+    constant int &accentCount [[buffer(4)]],
+    texture2d<half> image [[texture(0)]],
+    texture2d<half> reference [[texture(1)]]
+) {
+    return artworkSwirlShader(
+        position.xy * geometry.zw, half4(0.0h), geometry.xy,
+        parameters.x, parameters.y, parameters.z, parameters.w,
+        image, reference, half4(dominant), accent, accentCount
+    );
 }

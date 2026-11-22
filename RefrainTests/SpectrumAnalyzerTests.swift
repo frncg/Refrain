@@ -19,7 +19,7 @@ struct SpectrumAnalyzerTests {
         (0..<48_000).map { amplitude * Float(sin(2 * .pi * frequency * Double($0) / 48_000)) }
     }
 
-    @Test(arguments: [(100.0, 0), (250.0, 1)])
+    @Test(arguments: [(100.0, 0)])
     func pulseFollowsTheDrums(hit: Double, band: Int) {
         let outputs = outputs(hits(at: hit, over: 5000))
         #expect(outputs.last?.rhythmBand == band)
@@ -27,6 +27,11 @@ struct SpectrumAnalyzerTests {
         let pulses = outputs.suffix(200).map(\.pulse)
         #expect(pulses.max()! > 0.9)
         #expect(pulses.min()! < 0.1)
+    }
+
+    @Test func snareBodyHitsDontPulse() {
+        let outputs = outputs(hits(at: 250, over: 100))
+        #expect(outputs.suffix(200).map(\.pulse).max()! < 0.1)
     }
 
     @Test func trebleHitsDontPulse() {

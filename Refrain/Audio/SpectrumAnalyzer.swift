@@ -3,8 +3,10 @@ import CoreAudio
 import Foundation
 
 /// FFTs overlapping 1024-sample windows into band levels, each normalised to its own
-/// decaying recent peak. The pulse follows whichever drum band (kick or snare body)
-/// has the most regular onsets; treble is excluded because hi-hats are just as regular.
+/// decaying recent peak. The pulse follows the kick (40–150 Hz). The snare's body
+/// (150–400 Hz) was a candidate too, but it also holds bass harmonics, the top of a kick's
+/// sweep and low vocals, and could win over a four-on-the-floor kick; treble is excluded
+/// because hi-hats are just as regular.
 final class SpectrumAnalyzer: @unchecked Sendable {
     struct Output {
         var levels: [Float]
@@ -22,7 +24,7 @@ final class SpectrumAnalyzer: @unchecked Sendable {
     private static let pulseFall: Float = 0.035
     private static let pulseThreshold: Float = 0.3
     private static let rhythmHysteresis: Float = 0.1
-    private static let drumBands = [0, 1]
+    private static let drumBands = [0]
     private static let kickPreference: Float = 0.15
 
     private let channels: Int
